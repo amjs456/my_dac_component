@@ -4,24 +4,32 @@
 #include "esp_log.h"
 #include "driver/i2s_common.h"
 #include "driver/i2s_types.h"
+#include "freertos/idf_additions.h"
 #include "hal/i2s_types.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
 #include "portmacro.h"
 #include "sdkconfig.h"
+#include "stdio.h"
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
-static const char *TAG = "my_adc_component";
+static const char *TAG = "my_dac_component";
 
 
 esp_err_t my_dac_init(i2s_chan_handle_t *tx_channel){
+    if(tx_channel == NULL){
+        ESP_LOGE(TAG, "tx_channel is NULL");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
     i2s_chan_config_t channel_conf = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     channel_conf.auto_clear_before_cb = true;
 
     esp_err_t err = i2s_new_channel(&channel_conf, tx_channel, NULL);
     if(err != ESP_OK){
-        ESP_LOGE(TAG, "i2s_new_channel failed");
+        ESP_LOGE(TAG, "i2s_new_channel failed: %s", esp_err_to_name(err));
         return err;
     }
 
@@ -44,32 +52,46 @@ esp_err_t my_dac_init(i2s_chan_handle_t *tx_channel){
 
     err = i2s_channel_init_std_mode(*tx_channel, &std_conf);
     if(err != ESP_OK){
-        i2s_del_channel(*tx_channel);
-        *tx_channel = NULL;
-        ESP_LOGE(TAG, "i2s_channel_init_std_mode failed");
-        return err;
+        ESP_LOGE(TAG, "i2s_channel_init_std_mode failed: %s", esp_err_to_name(err));
+        goto cleanup;
     }
 
     err = i2s_channel_enable(*tx_channel);
     if(err != ESP_OK){
-        i2s_del_channel(*tx_channel);
-        ESP_LOGE(TAG, "i2s_channel_enable failed");
-        return err;
+        ESP_LOGE(TAG, "i2s_channel_enable failed: %s", esp_err_to_name(err));
+        goto cleanup;
     }
 
     return ESP_OK;
+
+    cleanup:
+    esp_err_t cleanup_err = i2s_del_channel(*tx_channel);
+    if(cleanup_err != ESP_OK){
+        ESP_LOGE(TAG, "i2s_del_channel failed: %s", esp_err_to_name(cleanup_err));
+    }
+    *tx_channel = NULL;
+    return err;
 }
 
 static esp_err_t i2s_write(i2s_chan_handle_t tx_channel, const void *data, size_t data_size){
+    if(tx_channel == NULL || data == NULL || data_size == 0){
+        ESP_LOGE(TAG, "i2s_write invalid args");
+        return ESP_ERR_INVALID_ARG;
+    }
+
     const int8_t *next = (const int8_t *)data;
     size_t remaining = data_size;
 
     while(remaining > 0){
         size_t bytes_written = 0;
-        ESP_ERROR_CHECK(
-            i2s_channel_write(tx_channel, next, remaining, &bytes_written, portMAX_DELAY)
-        );
-        if(bytes_written == 0){
+        esp_err_t err = i2s_channel_write(tx_channel, next, remaining, &bytes_written, CONFIG_I2S_WRITE_TIMEOUT_MS);
+        if(err != ESP_OK){
+            ESP_LOGE(TAG, "i2s_channel_write failed: %s", esp_err_to_name(err));
+            return err;
+        }
+
+        if(bytes_written == 0 || bytes_written > remaining){
+            ESP_LOGE(TAG, "Invalid bytes_written: %zu, remaining: %zu", bytes_written, remaining);
             return ESP_ERR_INVALID_SIZE;
         }
         next += bytes_written;
@@ -79,14 +101,50 @@ static esp_err_t i2s_write(i2s_chan_handle_t tx_channel, const void *data, size_
 }
 
 void my_dac_write_task(void *args){
+    if(args == NULL){
+        ESP_LOGE(TAG, "args is NULL");
+        vTaskDelete(NULL);
+        return;
+    }
     my_dac_write_task_args_t *my_dac_write_task_args = (my_dac_write_task_args_t *)args;
+
     RingbufHandle_t buf_handle = my_dac_write_task_args->buf_handle;
     i2s_chan_handle_t tx_channel = my_dac_write_task_args->tx_channel;
-    size_t r_bytes;
+    if(buf_handle == NULL || tx_channel == NULL){
+        ESP_LOGE(TAG, "Invalid args");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    size_t r_bytes = 0;
+    esp_err_t err;
 
     while(true){
         int32_t *data = (int32_t *)xRingbufferReceive(buf_handle, &r_bytes, portMAX_DELAY);
-        i2s_write(tx_channel, data, r_bytes);
-        vRingbufferReturnItem(buf_handle, data);
+        if(data == NULL){
+            continue;
+        }
+
+        if(r_bytes == 0 || r_bytes % sizeof(int32_t) != 0){
+            ESP_LOGE(TAG, "xRingbufferReceive failed");
+            vRingbufferReturnItem(buf_handle, (void *)data);
+            continue;
+        }
+
+        err = i2s_write(tx_channel, data, r_bytes);
+
+        vRingbufferReturnItem(buf_handle, (void *)data);
+
+        if(err == ESP_ERR_TIMEOUT){
+            ESP_LOGW(TAG, "I2S write timeout");
+            continue;
+        }
+
+        if(err != ESP_OK){
+            ESP_LOGE(TAG, "I2S error: %s", esp_err_to_name(err));
+            
+            vTaskDelete(NULL);
+            return;
+        }
     }
 }

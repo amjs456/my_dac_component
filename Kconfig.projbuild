@@ -11,3 +11,9 @@ menu "I2S Output Pin configuration"
     int "I2S OUTPUT DOUT GPIO"
     default 12
 endmenu
+
+menu "I2S configuration"
+    config I2S_WRITE_TIMEOUT_MS
+    int "I2S WRITE TIMEOUT MS"
+    default 100
+endmenu
