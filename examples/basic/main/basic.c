@@ -19,7 +19,9 @@ typedef struct {
     RingbufHandle_t dac_buf_handle;
 } buf_handles_t;
 
+
 void mediation_task(void *args){
+    TaskHandle_t my_dac_write_task_handle = get_my_dac_write_task_handle();
     buf_handles_t *buf_handles = (buf_handles_t *)args;
     RingbufHandle_t adc_buf_handle = buf_handles->adc_buf_handle;
     size_t r_bytes;
@@ -28,7 +30,6 @@ void mediation_task(void *args){
 
     int32_t data[DATA_BUF_SIZE];
     size_t head = 0;
-
     while(true){
         int32_t *samples = (int32_t *)xRingbufferReceive(adc_buf_handle, &r_bytes, portMAX_DELAY);
         size_t n = r_bytes / sizeof(int32_t);

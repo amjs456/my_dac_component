@@ -5,6 +5,7 @@
 #include "driver/i2s_common.h"
 #include "driver/i2s_types.h"
 #include "freertos/idf_additions.h"
+#include "freertos/projdefs.h"
 #include "hal/i2s_types.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
@@ -17,12 +18,25 @@
 
 static const char *TAG = "my_dac_component";
 
+static TaskHandle_t my_dac_write_task_handle = NULL;
+
+static bool enabled = false;
+
+TaskHandle_t get_my_dac_write_task_handle(void){
+    return my_dac_write_task_handle;
+}
 
 esp_err_t my_dac_init(i2s_chan_handle_t *tx_channel){
     if(tx_channel == NULL){
         ESP_LOGE(TAG, "tx_channel is NULL");
         return ESP_ERR_INVALID_ARG;
     }
+
+    if(enabled){
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    *tx_channel = NULL;
     
     i2s_chan_config_t channel_conf = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     channel_conf.auto_clear_before_cb = true;
@@ -61,6 +75,7 @@ esp_err_t my_dac_init(i2s_chan_handle_t *tx_channel){
         ESP_LOGE(TAG, "i2s_channel_enable failed: %s", esp_err_to_name(err));
         goto cleanup;
     }
+    enabled = true;
 
     return ESP_OK;
 
@@ -68,8 +83,10 @@ esp_err_t my_dac_init(i2s_chan_handle_t *tx_channel){
     esp_err_t cleanup_err = i2s_del_channel(*tx_channel);
     if(cleanup_err != ESP_OK){
         ESP_LOGE(TAG, "i2s_del_channel failed: %s", esp_err_to_name(cleanup_err));
+    } else {
+        *tx_channel = NULL;
     }
-    *tx_channel = NULL;
+    
     return err;
 }
 
@@ -101,26 +118,41 @@ static esp_err_t i2s_write(i2s_chan_handle_t tx_channel, const void *data, size_
 }
 
 void my_dac_write_task(void *args){
+    int32_t *data = NULL;
+    size_t r_bytes = 0;
+    esp_err_t err;
+    esp_err_t inner_err = ESP_OK;
+    RingbufHandle_t buf_handle = NULL;
+    i2s_chan_handle_t tx_channel = NULL;
+
+
+    
     if(args == NULL){
         ESP_LOGE(TAG, "args is NULL");
         vTaskDelete(NULL);
         return;
     }
-    my_dac_write_task_args_t *my_dac_write_task_args = (my_dac_write_task_args_t *)args;
-
-    RingbufHandle_t buf_handle = my_dac_write_task_args->buf_handle;
-    i2s_chan_handle_t tx_channel = my_dac_write_task_args->tx_channel;
-    if(buf_handle == NULL || tx_channel == NULL){
-        ESP_LOGE(TAG, "Invalid args");
+    if(my_dac_write_task_handle != NULL){
+        ESP_LOGE(TAG, "my_dac_write_task_handle is not NULL");
         vTaskDelete(NULL);
         return;
     }
+    my_dac_write_task_handle = xTaskGetCurrentTaskHandle();
+    my_dac_write_task_args_t *my_dac_write_task_args = (my_dac_write_task_args_t *)args;
 
-    size_t r_bytes = 0;
-    esp_err_t err;
+    buf_handle = my_dac_write_task_args->buf_handle;
+    tx_channel = my_dac_write_task_args->tx_channel;
+    if(buf_handle == NULL || tx_channel == NULL){
+        ESP_LOGE(TAG, "Invalid args");
+        goto cleanup;
+    }
+
 
     while(true){
-        int32_t *data = (int32_t *)xRingbufferReceive(buf_handle, &r_bytes, portMAX_DELAY);
+        if(ulTaskNotifyTake(pdTRUE, 0) > 0){
+            goto cleanup;
+        }
+        data = (int32_t *)xRingbufferReceive(buf_handle, &r_bytes, pdMS_TO_TICKS(20));
         if(data == NULL){
             continue;
         }
@@ -134,6 +166,8 @@ void my_dac_write_task(void *args){
         err = i2s_write(tx_channel, data, r_bytes);
 
         vRingbufferReturnItem(buf_handle, (void *)data);
+        data = NULL;
+        
 
         if(err == ESP_ERR_TIMEOUT){
             ESP_LOGW(TAG, "I2S write timeout");
@@ -143,8 +177,37 @@ void my_dac_write_task(void *args){
         if(err != ESP_OK){
             ESP_LOGE(TAG, "I2S error: %s", esp_err_to_name(err));
             
-            vTaskDelete(NULL);
-            return;
+            goto cleanup;
+        }
+        r_bytes = 0;
+    }
+
+cleanup:
+    if(enabled && tx_channel != NULL){
+        inner_err = i2s_channel_disable(tx_channel);
+        if(inner_err != ESP_OK){
+            ESP_LOGE(TAG, "i2s_chennel_disable failed: %s", esp_err_to_name(inner_err));
+        } else {
+            enabled = false;
         }
     }
+    if(!enabled && tx_channel != NULL){
+        inner_err = i2s_del_channel(tx_channel);
+        if(inner_err != ESP_OK){
+            ESP_LOGE(TAG, "i2s_del_channel failed: %s", esp_err_to_name(inner_err));
+        } else {
+            tx_channel = NULL;
+        }
+    }
+
+    if(!enabled && tx_channel == NULL){
+        my_dac_write_task_handle = NULL;
+        vTaskDelete(NULL);
+    } else {
+        ESP_LOGE(TAG, "i2s cleanup failed");
+        while(1){
+            vTaskSuspend(NULL);
+        }
+    }
+    
 }
