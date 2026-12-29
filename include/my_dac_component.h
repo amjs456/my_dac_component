@@ -9,6 +9,7 @@ typedef struct {
 } my_dac_write_task_args_t;
 
 
-TaskHandle_t get_my_dac_write_task_handle(void);
-esp_err_t my_dac_init(i2s_chan_handle_t *tx_channel);
-void my_dac_write_task(void *args);
+esp_err_t my_dac_init(void);
+esp_err_t my_dac_deinit(void);
+esp_err_t my_dac_start(void);
+esp_err_t my_dac_stop(void);
