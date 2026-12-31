@@ -73,4 +73,9 @@ void app_main(void)
         ESP_LOGE(TAG, "my_dac_start failed: %s", esp_err_to_name(err));
     }
     xTaskCreate(mediation_task, "mediation_task", 4096, &buf_handles, 5, NULL);
+
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    if(my_dac_get_state() == MY_DAC_COMPONENT_RUNNING){
+        printf("my dac is running\n");
+    }
 }

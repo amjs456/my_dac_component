@@ -22,15 +22,6 @@ static const char *TAG = "my_dac_component";
 static TaskHandle_t my_dac_task_handle = NULL;
 static bool i2s_chan_enabled = false;
 
-typedef enum {
-    MY_DAC_COMPONENT_UNINITIALIZED,
-    MY_DAC_COMPONENT_INITIALIZED,
-    MY_DAC_COMPONENT_RUNNING,
-    MY_DAC_COMPONENT_STOPPED,
-    MY_DAC_COMPONENT_ERROR,
-    MY_DAC_COMPONENT_DELETED,
-} ComponentState;
-
 static _Atomic ComponentState component_state = MY_DAC_COMPONENT_UNINITIALIZED;
 static i2s_chan_handle_t tx_channel = NULL;
 static RingbufHandle_t g_ringbuf_handle;
@@ -289,4 +280,8 @@ esp_err_t my_dac_stop(void){
 
     component_state = MY_DAC_COMPONENT_ERROR;
     return ESP_ERR_TIMEOUT;
+}
+
+ComponentState my_dac_get_state(){
+    return component_state;
 }
