@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+static const char *TAG = "my_dac_example_basic";
+
 #define DATA_BUF_SIZE 64
 
 typedef struct {
@@ -21,7 +23,6 @@ typedef struct {
 
 
 void mediation_task(void *args){
-    TaskHandle_t my_dac_write_task_handle = get_my_dac_write_task_handle();
     buf_handles_t *buf_handles = (buf_handles_t *)args;
     RingbufHandle_t adc_buf_handle = buf_handles->adc_buf_handle;
     size_t r_bytes;
@@ -55,24 +56,21 @@ void mediation_task(void *args){
 
 void app_main(void)
 {
-    i2s_chan_handle_t tx_channel = NULL;
-    ESP_ERROR_CHECK(my_dac_init(&tx_channel));
-    ESP_ERROR_CHECK(my_adc_init());
-
     RingbufHandle_t adc_buf_handle = xRingbufferCreate(1024, RINGBUF_TYPE_NOSPLIT);
     RingbufHandle_t dac_buf_handle = xRingbufferCreate(1024, RINGBUF_TYPE_NOSPLIT);
+
+    ESP_ERROR_CHECK(my_dac_init(dac_buf_handle));
+    ESP_ERROR_CHECK(my_adc_init());
 
     buf_handles_t buf_handles = {
         .adc_buf_handle = adc_buf_handle,
         .dac_buf_handle = dac_buf_handle
     };
 
-    my_dac_write_task_args_t my_dac_write_task_args = {
-        .buf_handle = dac_buf_handle,
-        .tx_channel = tx_channel
-    };
-
     xTaskCreate(my_adc_read_task, "my_adc_read_task", 4096, adc_buf_handle, 5, NULL);
-    xTaskCreate(my_dac_write_task, "my_dac_write_task", 4096, &my_dac_write_task_args, 5, NULL);
+    esp_err_t err = my_dac_start();
+    if(err != ESP_OK){
+        ESP_LOGE(TAG, "my_dac_start failed: %s", esp_err_to_name(err));
+    }
     xTaskCreate(mediation_task, "mediation_task", 4096, &buf_handles, 5, NULL);
 }
